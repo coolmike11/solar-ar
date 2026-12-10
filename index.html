@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Solar Alignment Web AR — ฮีตสิบสอง & โบราณดาราศาสตร์</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Sarabun', sans-serif; }
+    body { overflow: hidden; background: #070b19; color: #fff; touch-action: none; }
+    #cameraFeed {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      object-fit: cover; z-index: 1; display: none;
+    }
+    #arCanvas { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 2; }
+    
+    /* แผงข้อมูล HUD ด้านบน */
+    .hud-top {
+      position: fixed; top: 12px; left: 12px; right: 12px; z-index: 10;
+      background: rgba(10, 16, 36, 0.78); backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 215, 0, 0.35); border-radius: 14px;
+      padding: 12px 14px; font-size: 13px; line-height: 1.5;
+    }
+    .hud-title { font-weight: 700; color: #ffd54f; font-size: 15px; margin-bottom: 4px; display: flex; justify-content: space-between; }
+    .hud-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 12px; }
+    .val { color: #4fc3f7; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .val-sun { color: #ffb74d; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+    /* แผงควบคุมด้านล่าง */
+    .hud-bottom {
+      position: fixed; bottom: 14px; left: 12px; right: 12px; z-index: 10;
+      background: rgba(10, 16, 36, 0.82); backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 14px;
+      padding: 10px 12px;
+    }
+    .btn-row { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 8px; }
+    button {
+      background: rgba(255, 255, 255, 0.12); color: #fff; border: 1px solid rgba(255,255,255,0.25);
+      border-radius: 8px; padding: 6px 10px; font-size: 12px; white-space: nowrap; cursor: pointer;
+    }
+    button.active { background: #ffb300; color: #000; font-weight: 700; border-color: #ffe082; }
+    .slider-row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+    input[type="range"] { flex: 1; accent-color: #ffb300; }
+
+    /* หน้าจอเริ่มต้นขอสิทธิ์เซนเซอร์ */
+    #startOverlay {
+      position: fixed; inset: 0; z-index: 20; background: rgba(7, 11, 25, 0.94);
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      padding: 24px; text-align: center;
+    }
+    #startBtn {
+      margin-top: 18px; background: linear-gradient(135deg, #ffb300, #ff6f00);
+      color: #000; font-weight: 700; font-size: 16px; padding: 12px 24px;
+      border: none; border-radius: 12px; box-shadow: 0 4px 20px rgba(255, 179, 0, 0.4);
+    }
+    .legend { display: flex; gap: 12px; font-size: 11px; margin-top: 6px; color: #cfd8dc; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+  <div id="startOverlay">
+    <h2 style="color:#ffd54f; margin-bottom:8px;">☀️ Solar Alignment Web AR</h2>
+    <p style="font-size:14px; color:#cfd8dc; max-width:340px;">
+      ระบบจำลองตำแหน่งดวงอาทิตย์ 3 มิติ เส้นสุริยวิถี พิกัด และมุมทิศซ้อนทับสถานที่จริง
+    </p>
+    <button id="startBtn">เปิดกล้องและเริ่มใช้งาน AR</button>
+    <p style="font-size:11px; color:#90a4ae; margin-top:12px;">
+      *หากเปิดในอาคารหรือคอมพิวเตอร์ สามารถใช้นิ้ว/เมาส์ลากเพื่อหมุนสำรวจท้องฟ้า 3 มิติได้
+    </p>
+  </div>
+
+  <video id="cameraFeed" autoplay playsinline muted></video>
+  <canvas id="arCanvas"></canvas>
+
+  <div class="hud-top">
+    <div class="hud-title">
+      <span>🧭 ข้อมูลพิกัดและมุมทางดาราศาสตร์</span>
+      <span id="modeBadge" style="font-size:11px; color:#81c784;">โหมดจำลอง 3D</span>
+    </div>
+    <div class="hud-grid">
+      <div>พิกัด: <span id="gpsText" class="val">18.2356°N, 103.4281°E</span></div>
+      <div>ช่วงเวลา: <span id="seasonLabel" class="val-sun">ปัจจุบัน</span></div>
+      <div>มุมทิศกล้อง: <span id="camAz" class="val">180.0° (S)</span></div>
+      <div>มุมเงยกล้อง: <span id="camAlt" class="val">15.0°</span></div>
+      <div>มุมทิศดวงอาทิตย์: <span id="sunAz" class="val-sun">--°</span></div>
+      <div>มุมเงยดวงอาทิตย์: <span id="sunAlt" class="val-sun">--°</span></div>
+    </div>
+    <div class="legend">
+      <span><i class="dot" style="background:#ff9800;"></i>ดวงอาทิตย์ & เส้นทางรายวัน</span>
+      <span><i class="dot" style="background:#00e5ff;"></i>เส้นสุริยวิถี (Ecliptic)</span>
+    </div>
+  </div>
+
+  <div class="hud-bottom">
+    <div class="btn-row">
+      <button class="season-btn active" data-day="now">เวลาปัจจุบัน</button>
+      <button class="season-btn" data-day="80">วสันตวิษุวัต (20 มี.ค.)</button>
+      <button class="season-btn" data-day="172">ครีษมายัน (21 มิ.ย.)</button>
+      <button class="season-btn" data-day="266">ศารทวิษุวัต (23 ก.ย.)</button>
+      <button class="season-btn" data-day="355">เหมายัน (21 ธ.ค.)</button>
+    </div>
+    <div class="slider-row">
+      <span>เวลาสุริยคติ:</span>
+      <input type="range" id="timeSlider" min="5" max="19" step="0.1" value="12" />
+      <span id="timeText" class="val-sun">12:00 น.</span>
+    </div>
+  </div>
+
+  <script>
+    // ค่าเริ่มต้นพิกัด อ.โซ่พิสัย จ.บึงกาฬ (อัปเดตอัตโนมัติเมื่อ GPS ทำงาน)
+    let lat = 18.2356;
+    let lon = 103.4281;
+    let selectedDayOfYear = null; // null = วันปัจจุบัน
+    let solarHour = new Date().getHours() + new Date().getMinutes() / 60;
+
+    // มุมกล้อง (ใช้ได้ทั้งจากเซนเซอร์มือถือและการลากนิ้ว/เมาส์)
+    let yaw = 180;   // Azimuth 0=N, 90=E, 180=S, 270=W
+    let pitch = 15;  // Altitude -90 to +90
+    let useSensor = false;
+
+    // ตั้งค่า Three.js Scene
+    const canvas = document.getElementById('arCanvas');
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(65, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const R = 100; // รัศมีทรงกลมท้องฟ้าจำลอง
+
+    // 1. สร้างวงแหวนเส้นขอบฟ้าและทิศหลัก (N, E, S, W)
+    const horizonGeo = new THREE.RingGeometry(R - 0.4, R + 0.4, 128);
+    const horizonMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, opacity: 0.45, transparent: true });
+    const horizonRing = new THREE.Mesh(horizonGeo, horizonMat);
+    horizonRing.rotation.x = Math.PI / 2;
+    scene.add(horizonRing);
+
+    function createDirectionSprite(text, color, azDeg) {
+      const c = document.createElement('canvas');
+      c.width = 128; c.height = 64;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = 'rgba(10,16,36,0.75)';
+      ctx.fillRect(10, 10, 108, 44);
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillStyle = color;
+      ctx.textAlign = 'center';
+      ctx.fillText(text, 64, 42);
+      const tex = new THREE.CanvasTexture(c);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
+      const rad = THREE.MathUtils.degToRad(azDeg);
+      sprite.position.set(R * Math.sin(rad), 4, -R * Math.cos(rad));
+      sprite.scale.set(16, 8, 1);
+      scene.add(sprite);
+    }
+    createDirectionSprite('N (0°)', '#ff5252', 0);
+    createDirectionSprite('E (90°)', '#ffd54f', 90);
+    createDirectionSprite('S (180°)', '#4fc3f7', 180);
+    createDirectionSprite('W (270°)', '#ffd54f', 270);
+
+    // 2. สร้างโมเดลดวงอาทิตย์ 3 มิติ
+    const sunGroup = new THREE.Group();
+    const sunCore = new THREE.Mesh(
+      new THREE.SphereGeometry(4.2, 32, 32),
+      new THREE.MeshBasicMaterial({ color: 0xffeb3b })
+    );
+    const sunGlow = new THREE.Mesh(
+      new THREE.SphereGeometry(7.2, 32, 32),
+      new THREE.MeshBasicMaterial({ color: 0xff9800, transparent: true, opacity: 0.35 })
+    );
+    sunGroup.add(sunCore, sunGlow);
+    scene.add(sunGroup);
+
+    // เส้นทางเดินดวงอาทิตย์ประจำวัน (Diurnal Path) และเส้นสุริยวิถี (Ecliptic)
+    let dailyPathLine = null;
+    let eclipticLine = null;
+
+    // ฟังก์ชันคำนวณพิกัดขอบฟ้า (Azimuth, Altitude) จาก Declination และ Hour Angle
+    function eqToHorizontal(decRad, haRad, latRad) {
+      const sinAlt = Math.sin(latRad) * Math.sin(decRad) + Math.cos(latRad) * Math.cos(decRad) * Math.cos(haRad);
+      const altRad = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+      const y = -Math.cos(decRad) * Math.sin(haRad);
+      const x = Math.sin(decRad) * Math.cos(latRad) - Math.cos(decRad) * Math.sin(latRad) * Math.cos(haRad);
+      const azRad = (Math.atan2(y, x) + 2 * Math.PI) % (2 * Math.PI);
+      return { azRad, altRad };
+    }
+
+    function horizToVec3(azRad, altRad, radius) {
+      return new THREE.Vector3(
+        radius * Math.cos(altRad) * Math.sin(azRad),
+        radius * Math.sin(altRad),
+        -radius * Math.cos(altRad) * Math.cos(azRad)
+      );
+    }
+
+    function getDayOfYear(date) {
+      const start = new Date(date.getFullYear(), 0, 0);
+      return Math.floor((date - start) / (1000 * 60 * 60 * 24));
+    }
+
+    function updateAstronomy3D() {
+      const doy = selectedDayOfYear || getDayOfYear(new Date());
+      const latRad = THREE.MathUtils.degToRad(lat);
+      const obliquity = THREE.MathUtils.degToRad(23.44);
+      // ค่าเดคลิเนชันของดวงอาทิตย์ (Declination)
+      const decRad = obliquity * Math.sin((2 * Math.PI / 365) * (doy - 81));
+      const haRad = THREE.MathUtils.degToRad((solarHour - 12) * 15);
+
+      // ตำแหน่งดวงอาทิตย์ปัจจุบัน
+      const sunPos = eqToHorizontal(decRad, haRad, latRad);
+      sunGroup.position.copy(horizToVec3(sunPos.azRad, sunPos.altRad, R * 0.95));
+
+      document.getElementById('sunAz').textContent = THREE.MathUtils.radToDeg(sunPos.azRad).toFixed(1) + '°';
+      document.getElementById('sunAlt').textContent = THREE.MathUtils.radToDeg(sunPos.altRad).toFixed(1) + '°';
+
+      // วาดเส้นทางเดินดวงอาทิตย์ตลอดวัน (05:00 - 19:00)
+      if (dailyPathLine) scene.remove(dailyPathLine);
+      const pathPts = [];
+      for (let h = 5; h <= 19; h += 0.25) {
+        const p = eqToHorizontal(decRad, THREE.MathUtils.degToRad((h - 12) * 15), latRad);
+        pathPts.push(horizToVec3(p.azRad, p.altRad, R * 0.95));
+      }
+      dailyPathLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(pathPts),
+        new THREE.LineBasicMaterial({ color: 0xffb74d })
+      );
+      scene.add(dailyPathLine);
+
+      // วาดเส้นสุริยวิถี (Ecliptic Great Circle) ผ่านตำแหน่งดวงอาทิตย์
+      if (eclipticLine) scene.remove(eclipticLine);
+      const sunEclLon = THREE.MathUtils.degToRad(((doy - 81) / 365) * 360);
+      const sunRA = Math.atan2(Math.cos(obliquity) * Math.sin(sunEclLon), Math.cos(sunEclLon));
+      const lst = haRad + sunRA; // Local Sidereal Time
+
+      const eclPts = [];
+      for (let deg = 0; deg <= 360; deg += 3) {
+        const lam = THREE.MathUtils.degToRad(deg);
+        const d = Math.asin(Math.sin(obliquity) * Math.sin(lam));
+        const a = Math.atan2(Math.cos(obliquity) * Math.sin(lam), Math.cos(lam));
+        const p = eqToHorizontal(d, lst - a, latRad);
+        eclPts.push(horizToVec3(p.azRad, p.altRad, R * 0.96));
+      }
+      eclipticLine = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(eclPts),
+        new THREE.LineBasicMaterial({ color: 0x00e5ff })
+      );
+      scene.add(eclipticLine);
+    }
+
+    // ตัวควบคุม UI เวลาและฤดูกาล
+    const timeSlider = document.getElementById('timeSlider');
+    const timeText = document.getElementById('timeText');
+    timeSlider.value = Math.max(5, Math.min(19, solarHour)).toFixed(1);
+    function formatTime(h) {
+      const hh = Math.floor(h);
+      const mm = Math.round((h - hh) * 60);
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} น.`;
+    }
+    timeText.textContent = formatTime(parseFloat(timeSlider.value));
+
+    timeSlider.addEventListener('input', (e) => {
+      solarHour = parseFloat(e.target.value);
+      timeText.textContent = formatTime(solarHour);
+      updateAstronomy3D();
+    });
+
+    document.querySelectorAll('.season-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.season-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const val = btn.dataset.day;
+        selectedDayOfYear = val === 'now' ? null : parseInt(val, 10);
+        document.getElementById('seasonLabel').textContent = btn.textContent;
+        updateAstronomy3D();
+      });
+    });
+
+    // ระบบเปิดกล้อง GPS และเซนเซอร์เข็มทิศ
+    document.getElementById('startBtn').addEventListener('click', async () => {
+      document.getElementById('startOverlay').style.display = 'none';
+
+      // 1. เปิดกล้องหลัง
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        const video = document.getElementById('cameraFeed');
+        video.srcObject = stream;
+        video.style.display = 'block';
+        document.getElementById('modeBadge').textContent = 'โหมดกล้อง AR สด';
+      } catch (err) {
+        console.log('ใช้โหมดท้องฟ้าจำลอง 3D:', err);
+      }
+
+      // 2. ขอพิกัด GPS
+      if ('geolocation' in navigator) {
+        navigator.geolocation.watchPosition((pos) => {
+          lat = pos.coords.latitude;
+          lon = pos.coords.longitude;
+          document.getElementById('gpsText').textContent = `${lat.toFixed(4)}°N, ${lon.toFixed(4)}°E`;
+          updateAstronomy3D();
+        });
+      }
+
+      // 3. ขอสิทธิ์เซนเซอร์เข็มทิศ/ไจโร (รองรับ iOS 13+)
+      if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+        try {
+          const perm = await DeviceOrientationEvent.requestPermission();
+          if (perm === 'granted') bindOrientation();
+        } catch (e) {}
+      } else {
+        bindOrientation();
+      }
+    });
+
+    function bindOrientation() {
+      window.addEventListener('deviceorientation', (e) => {
+        if (e.webkitCompassHeading !== undefined) {
+          yaw = e.webkitCompassHeading;
+          pitch = (e.beta || 90) - 90;
+          useSensor = true;
+        } else if (e.alpha !== null) {
+          yaw = (360 - e.alpha) % 360;
+          pitch = (e.beta || 90) - 90;
+          useSensor = true;
+        }
+      });
+    }
+
+    // ระบบลากนิ้ว/เมาส์หมุนมุมมองสำรอง
+    let isDragging = false, prevX = 0, prevY = 0;
+    window.addEventListener('pointerdown', (e) => { isDragging = true; prevX = e.clientX; prevY = e.clientY; });
+    window.addEventListener('pointerup', () => { isDragging = false; });
+    window.addEventListener('pointermove', (e) => {
+      if (!isDragging) return;
+      useSensor = false;
+      yaw = (yaw - (e.clientX - prevX) * 0.3 + 360) % 360;
+      pitch = Math.max(-85, Math.min(85, pitch + (e.clientY - prevY) * 0.3));
+      prevX = e.clientX; prevY = e.clientY;
+    });
+
+    function getCardinal(az) {
+      const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+      return dirs[Math.round(az / 45) % 8];
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const azRad = THREE.MathUtils.degToRad(yaw);
+      const altRad = THREE.MathUtils.degToRad(pitch);
+      const target = horizToVec3(azRad, altRad, 10);
+      camera.lookAt(target);
+
+      document.getElementById('camAz').textContent = `${yaw.toFixed(1)}° (${getCardinal(yaw)})`;
+      document.getElementById('camAlt').textContent = `${pitch.toFixed(1)}°`;
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    updateAstronomy3D();
+    animate();
+  </script>
+</body>
+</html>
